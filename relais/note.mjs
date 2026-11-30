@@ -213,8 +213,10 @@ export function composerMessage({ de, a, objet, corps, date = new Date(), id }) 
 // (la transcription écrit aussi « noter »).
 const DIRECTE = /^\s*(?:une\s+)?not(?:e|es|er)\s+(?:pour\s+le|au)\s+bureau\b[\s:,.;!–—-]*/i;
 // Confirmation d'une note proposée : toute la dictée, et rien d'autre.
+// Les formules de politesse de fin (« stp », « s'il te plaît », « merci »…) sont admises : la transcription
+// en ajoute (« oui stp » était refusé). Elles ne changent pas le sens. Une formule seule ne confirme pas.
 const CONFIRMATION =
-  /^\s*(?:(?:oui|ouais|ok(?:ay)?|d['’]accord|vas[- ]y|go|je confirme|confirm[eé]e?|c['’]est bon|c['’]est [cç]a|exact(?:ement)?|parfait|entendu|tr[eè]s bien|[cç]a marche|super|d[eé]pose[sz]?(?:[- ]la)?)[\s,.!]*)+(?:merci(?: beaucoup)?[\s.!]*)?$/i;
+  /^\s*(?:(?:oui|ouais|ok(?:ay)?|d['’]accord|vas[- ]y|go|je confirme|confirm[eé]e?|c['’]est bon|c['’]est [cç]a|exact(?:ement)?|parfait|entendu|tr[eè]s bien|[cç]a marche|super|d[eé]pose[sz]?(?:[- ]la)?)[\s,.!]*)+(?:(?:merci(?: beaucoup)?|stp|svp|s['’]il (?:te|vous) pla[iî]t)[\s,.!]*)*$/i;
 const ANNULATION =
   /^\s*(?:(?:non(?: merci)?|annule[rsz]?(?:[- ]la)?|laisse[sz]? tomber|(?:c['’]est )?pas la peine|oublie[sz]?(?:[- ]la)?)[\s,.!]*)+$/i;
 const BLOC = /<note_bureau(?:\s+objet\s*=\s*"([^"]*)")?\s*>([\s\S]*?)<\/note_bureau\s*>/gi;
