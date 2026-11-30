@@ -206,6 +206,19 @@ test('proposition de la conversation : bloc retiré, dépôt seulement après «
   assert.equal(b.lus.at(-1).texte, 'Note déposée pour le bureau.');
 });
 
+test('proposition : « oui stp » et les formules de politesse ajoutées par la transcription confirment', async () => {
+  for (const dictee of ['Oui stp', 'oui, s’il te plaît.', "Oui s'il vous plaît", 'ok svp', 'oui merci stp']) {
+    const b = banc();
+    b.notes.extraire('<note_bureau objet="A">Texte A</note_bureau>', 'fil-1');
+    assert.equal(b.dicter(dictee), true, dictee);
+    await b.notes.termine();
+    assert.equal(b.depots.length, 1, dictee);
+  }
+  const b = banc();
+  b.notes.extraire('<note_bureau objet="A">Texte A</note_bureau>', 'fil-1');
+  assert.equal(b.dicter('stp'), false, 'une formule seule ne confirme pas');
+});
+
 test('proposition : une autre dictée l’abandonne et la conversation le sait ; « non » l’annule', () => {
   const b = banc();
   b.notes.extraire('<note_bureau objet="A">Texte A</note_bureau>', 'fil-1');
