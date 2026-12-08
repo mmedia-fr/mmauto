@@ -8,12 +8,20 @@
 // L'enregistrement ne dépend pas du modèle : si l'interprétation échoue, la dictée est
 // gardée telle quelle et l'interprétation reprise plus tard.
 //
+// Relevés du compteur (section « compteur » du profil, 08/12/2026) : la distance de chaque
+// trajet vient du GPS du téléphone ; le compteur du véhicule n'est connu que par un relevé,
+// dicté en réponse à la question du carnet ou saisi au bureau. Le contrôle compare, entre
+// deux relevés successifs d'un même véhicule, l'écart du compteur et le cumul GPS des trajets.
+//
 //   POST /v1/trajets  {"type": "depart"|"arrivee"|"reponse", "id": "...", "heure": ISO, ...}
 //   GET  /v1/carnet?mois=AAAA-MM   export CSV (séparateur « ; », UTF-8 avec BOM)
+//   GET  /v1/compteurs             relevés et contrôle, par véhicule (JSON)
+//   POST /v1/compteurs {"vehicule", "km", "heure"?, "note"?} | {"annuler": id, "motif"?}
 
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 
 const SCHEMA = {
   type: 'object',
@@ -36,6 +44,20 @@ const SCHEMA = {
 
 const ID = /^[0-9A-Za-z-]{8,64}$/;
 const TENTATIVES_MAX = 3;
+const KM_MAX = 2_000_000;
+
+// Kilométrage lu dans une dictée : « 123 456 », « 123456 km », « 12.345 », « on est à
+// 45 000 kilomètres ». La reconnaissance vocale rend les nombres en chiffres ; le plus grand
+// nombre de la phrase est retenu (« le 8, 123 456 » → 123456). null sans nombre plausible.
+export function lireKilometrage(texte) {
+  const t = String(texte ?? '').replace(/[\u00a0\u202f]/g, ' ');
+  let max = null;
+  for (const m of t.matchAll(/\d{1,3}(?:[ .]\d{3})+(?!\d)|\d+/g)) {
+    const n = Number(m[0].replace(/[ .]/g, ''));
+    if (Number.isSafeInteger(n) && (max === null || n > max)) max = n;
+  }
+  return max !== null && max >= 1 && max <= KM_MAX ? max : null;
+}
 
 export function creerCarnet({ dossier, profil, claude, poser, transmettre, journal }) {
   const P = profil.carnet;
@@ -48,6 +70,8 @@ export function creerCarnet({ dossier, profil, claude, poser, transmettre, journ
   } catch {
     /* premier usage */
   }
+  if (!Array.isArray(carnet.compteurs)) carnet.compteurs = [];
+  const C = P.compteur ?? null;
 
   function sauver() {
     const tmp = FICHIER + '.tmp';
@@ -238,6 +262,10 @@ export function creerCarnet({ dossier, profil, claude, poser, transmettre, journ
     const manque = !t.destination && !t.motif;
     if (manque) {
       demander(t, 'complement', r.confirmation);
+    } else if (compteurAttendu(t)) {
+      // Une seule fois par trajet : sans nombre dans la réponse, on redemandera au suivant.
+      t.compteurDemande = true;
+      demander(t, 'compteur', `${r.confirmation} ${C.question}`);
     } else {
       sauver();
       poser(r.confirmation);
@@ -256,6 +284,161 @@ export function creerCarnet({ dossier, profil, claude, poser, transmettre, journ
   }
   setTimeout(reprendre, 10_000).unref();
   setInterval(reprendre, 30 * 60_000).unref();
+
+  // --- Relevés du compteur ------------------------------------------------------
+  //
+  // Un relevé : { id, vehicule, km, heure (ISO, UTC), trajet (id ou null), source
+  // (« dictee » | « bureau »), texte (dictée) ou note, aVerifier, annule, motifAnnulation }.
+  // Un relevé dicté vaut pour le début de son trajet (la question suit de peu le départ) :
+  // c'est son instant de référence pour l'ordre et pour le contrôle ; un relevé saisi au
+  // bureau vaut à son heure.
+
+  const reference = (r) => (r.trajet && trouver(r.trajet)?.debut) || r.heure;
+  const instant = (r) => Date.parse(reference(r));
+  const actifs = (vehicule) =>
+    carnet.compteurs.filter((r) => r.vehicule === vehicule && !r.annule).sort((a, b) => instant(a) - instant(b));
+  // Période de la question : le mois (« 2026-12 ») ou le jour (« 2026-12-08 »), à l'heure locale.
+  const periode = (iso) => local(iso).slice(0, C?.frequence === 'jour' ? 10 : 7);
+  const ignore = (vehicule) => (C?.vehiculesIgnores ?? []).includes(vehicule);
+  const kmLu = (n) => n.toLocaleString('fr-FR');
+  const dateLue = (iso) => new Date(iso).toLocaleDateString('fr-FR', { timeZone: P.fuseau, day: 'numeric', month: 'long' });
+  const dixieme = (x) => Math.round(x * 10) / 10;
+
+  // Question due : trajet en cours, véhicule connu et suivi, aucun relevé de ce véhicule
+  // dans la période du départ (premier trajet du mois, ou du jour, sur ce véhicule).
+  function compteurAttendu(t) {
+    if (!C || !t.vehicule || t.fin || t.compteurDemande || ignore(t.vehicule)) return false;
+    return !actifs(t.vehicule).some((r) => periode(reference(r)) === periode(t.debut));
+  }
+
+  // Relevé voisin d'un instant, pour un véhicule : le dernier avant, ou le premier après.
+  function voisin(vehicule, ms, sens, sauf) {
+    const l = actifs(vehicule).filter((r) => r !== sauf && (sens < 0 ? instant(r) <= ms : instant(r) > ms));
+    return sens < 0 ? l.at(-1) : l[0];
+  }
+
+  function ajouterReleve(r) {
+    const releve = { id: randomUUID(), ...r };
+    const ms = Date.parse((releve.trajet && trouver(releve.trajet)?.debut) || releve.heure);
+    const avant = voisin(releve.vehicule, ms, -1);
+    const apres = voisin(releve.vehicule, ms, +1);
+    if (avant && releve.km < avant.km) releve.aVerifier = `inférieur au relevé du ${local(reference(avant))} (${avant.km} km)`;
+    else if (apres && releve.km > apres.km) releve.aVerifier = `supérieur au relevé du ${local(reference(apres))} (${apres.km} km)`;
+    carnet.compteurs.push(releve);
+    sauver();
+    journal('carnet : relevé du compteur', releve.vehicule, `${releve.km} km`, releve.source, releve.aVerifier ? 'à vérifier' : '');
+    return releve;
+  }
+
+  // Rend vrai si la dictée a été prise pour un relevé (ou pour sa seconde chance).
+  function releveDicte(t, texte, heure) {
+    const km = lireKilometrage(texte);
+    if (km === null) return false;
+    const avant = voisin(t.vehicule, Date.parse(t.debut), -1);
+    if (avant && km < avant.km && !t.compteurRecul) {
+      // Probable erreur d'écoute : on redemande une fois, en disant pourquoi.
+      t.compteurRecul = { km, heure, texte };
+      demander(t, 'compteur',
+        `J'ai compris ${kmLu(km)} kilomètres, c'est moins que le relevé du ${dateLue(reference(avant))}, ` +
+        `${kmLu(avant.km)}. ${C.question}`);
+      journal('carnet : relevé du compteur en recul, redemandé', t.vehicule);
+      return true;
+    }
+    t.question = null;
+    const r = ajouterReleve({ vehicule: t.vehicule, km, heure, trajet: t.id, source: 'dictee', texte });
+    poser(`Noté : ${kmLu(km)} kilomètres au compteur.${r.aVerifier ? ' Je le marque à vérifier.' : ''}`);
+    return true;
+  }
+
+  // Saisie au bureau : relevé initial, relevé au 31 décembre, cession d'un véhicule, ou
+  // annulation d'un relevé erroné (gardé, marqué annulé). Rend { code, corps }.
+  function saisirReleve(corps) {
+    if (corps?.annuler !== undefined) {
+      const r = carnet.compteurs.find((x) => x.id === corps.annuler);
+      if (!r) return { code: 404, corps: { erreur: 'relevé inconnu' } };
+      if (!r.annule) {
+        r.annule = new Date().toISOString();
+        r.motifAnnulation = typeof corps.motif === 'string' ? corps.motif.trim().slice(0, 300) : null;
+        sauver();
+        journal('carnet : relevé du compteur annulé', r.vehicule, `${r.km} km`);
+      }
+      return { code: 200, corps: { releve: r, controle: controle(r.vehicule) } };
+    }
+    const vehicule = typeof corps?.vehicule === 'string' ? corps.vehicule.trim().slice(0, 80) : '';
+    if (!vehicule) return { code: 400, corps: { erreur: 'véhicule attendu' } };
+    if (!Number.isInteger(corps.km) || corps.km < 0 || corps.km > KM_MAX) {
+      return { code: 400, corps: { erreur: `km attendu : entier de 0 à ${KM_MAX}` } };
+    }
+    const ms = corps.heure === undefined ? Date.now() : Date.parse(corps.heure);
+    if (Number.isNaN(ms) || ms > Date.now() + 5 * 60_000) return { code: 400, corps: { erreur: 'heure illisible ou à venir' } };
+    const r = ajouterReleve({
+      vehicule,
+      km: corps.km,
+      heure: new Date(ms).toISOString(),
+      trajet: null,
+      source: 'bureau',
+      note: typeof corps.note === 'string' && corps.note.trim() ? corps.note.trim().slice(0, 300) : null,
+    });
+    return {
+      code: 200,
+      corps: { releve: r, connu: carnet.trajets.some((t) => t.vehicule === vehicule), controle: controle(vehicule) },
+    };
+  }
+
+  // Contrôle de cohérence, d'un relevé au suivant : écart du compteur contre cumul GPS des
+  // trajets du véhicule commencés dans l'intervalle. Le GPS ne voit pas un trajet que le
+  // téléphone n'a pas relevé (téléphone absent, carnet inactif, véhicule mal reconnu) : un
+  // écart au-delà de la marge le signale.
+  function controle(vehicule) {
+    const rs = actifs(vehicule);
+    const tolerance = { km: 5, pourcent: 5, ...(C?.tolerance ?? {}) };
+    const out = [];
+    for (let i = 1; i < rs.length; i++) {
+      const a = rs[i - 1];
+      const b = rs[i];
+      const de = instant(a);
+      const jusqua = instant(b);
+      const dans = (t) => Date.parse(t.debut) >= de && Date.parse(t.debut) < jusqua;
+      const trajets = carnet.trajets.filter((t) => t.vehicule === vehicule && dans(t));
+      const gps = { total: 0, pro: 0, perso: 0, aPreciser: 0 };
+      for (const t of trajets) {
+        gps.total += t.km ?? 0;
+        gps[t.nature === 'pro' || t.nature === 'perso' ? t.nature : 'aPreciser'] += t.km ?? 0;
+      }
+      for (const k of Object.keys(gps)) gps[k] = dixieme(gps[k]);
+      const autres = carnet.trajets.filter((t) => (!t.vehicule || ignore(t.vehicule)) && dans(t));
+      const ecart = b.km - a.km;
+      const difference = dixieme(ecart - gps.total);
+      const marge = dixieme(Math.max(tolerance.km, (Math.abs(ecart) * tolerance.pourcent) / 100));
+      out.push({
+        de: a.id,
+        a: b.id,
+        debut: reference(a),
+        fin: reference(b),
+        ecart,
+        gps,
+        difference,
+        marge,
+        trajets: trajets.length,
+        sansDistance: trajets.filter((t) => t.km === null || t.km === undefined).length,
+        autresAppareils: { trajets: autres.length, km: dixieme(autres.reduce((s, t) => s + (t.km ?? 0), 0)) },
+        avis:
+          ecart < 0 ? 'compteur en recul'
+            : Math.abs(difference) <= marge ? 'cohérent'
+              : difference > 0 ? 'kilomètres non relevés par le GPS'
+                : 'GPS au-delà du compteur',
+      });
+    }
+    return out;
+  }
+
+  function releves() {
+    const vehicules = [...new Set(carnet.compteurs.map((r) => r.vehicule))];
+    return {
+      releves: carnet.compteurs,
+      controle: Object.fromEntries(vehicules.map((v) => [v, controle(v)])),
+    };
+  }
 
   // --- Événements du téléphone ---------------------------------------------------
 
@@ -341,6 +524,12 @@ export function creerCarnet({ dossier, profil, claude, poser, transmettre, journ
     if (!texte) return;
     const t = trouver(id) ?? nouveau(id, corps);
     if (t.reponses.some((r) => r.heure === corps.heure && r.texte === texte)) return;
+    // Renvoi par la file du téléphone d'une réponse déjà prise pour un relevé.
+    if (carnet.compteurs.some((r) => r.trajet === t.id && r.heure === corps.heure)) return;
+    if (t.compteurRecul?.heure === corps.heure) return;
+    // Réponse à la question du compteur : sans nombre, elle est traitée comme une réponse
+    // ordinaire (correction du motif, par exemple), et le compteur redemandé au trajet suivant.
+    if (t.question === 'compteur' && releveDicte(t, texte, corps.heure)) return;
     t.reponses.push({ heure: corps.heure, texte, question: t.question, questionTexte: t.questionTexte });
     t.interpretation = 'a_faire';
     t.tentatives = 0;
@@ -393,8 +582,32 @@ export function creerCarnet({ dossier, profil, claude, poser, transmettre, journ
     lignes.push(['Total professionnel', '', '', '', '', '', arrondi(totaux.pro)]);
     lignes.push(['Total personnel', '', '', '', '', '', arrondi(totaux.perso)]);
     lignes.push(['Nature à préciser', '', '', '', '', '', arrondi(totaux.aucune)]);
+    const duMois = carnet.compteurs
+      .filter((r) => local(reference(r)).startsWith(mois))
+      .sort((a, b) => instant(a) - instant(b));
+    if (duMois.length) {
+      const intervalles = new Map(
+        [...new Set(duMois.map((r) => r.vehicule))].flatMap((v) => controle(v).map((c) => [c.a, c]))
+      );
+      lignes.push([]);
+      lignes.push(['Relevés du compteur']);
+      lignes.push(['Date', 'Heure', 'Véhicule', 'Compteur (km)', 'Source', 'Relevé précédent', 'Écart du compteur',
+        'Km GPS', 'Différence', 'Marge', 'Trajets sans distance', 'Trajets sans véhicule reconnu', 'Avis']);
+      for (const r of duMois) {
+        const c = intervalles.get(r.id);
+        const avis = r.annule
+          ? `annulé${r.motifAnnulation ? ` : ${r.motifAnnulation}` : ''}`
+          : [c ? c.avis : 'premier relevé', r.aVerifier ? `à vérifier : ${r.aVerifier}` : ''].filter(Boolean).join(' — ');
+        lignes.push([
+          local(r.heure).slice(0, 10), local(r.heure).slice(11), r.vehicule, r.km,
+          r.source === 'bureau' ? 'saisi au bureau' : 'dicté', c ? local(c.debut) : '',
+          c ? c.ecart : '', c ? km(c.gps.total) : '', c ? km(c.difference) : '', c ? km(c.marge) : '',
+          c ? c.sansDistance : '', c ? c.autresAppareils.trajets : '', avis,
+        ]);
+      }
+    }
     return '﻿' + lignes.map((l) => l.map(champ).join(';')).join('\r\n') + '\r\n';
   }
 
-  return { evenement, exporter, fichier: FICHIER, dossier };
+  return { evenement, exporter, releves, saisirReleve, fichier: FICHIER, dossier };
 }

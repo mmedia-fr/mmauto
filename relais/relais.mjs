@@ -18,6 +18,8 @@
 //   GET  /v1/etat                       état du relais (calcul en cours, fil courant)
 //   POST /v1/trajets {"type": ...}       carnet de route : départ, arrivée, réponse (carnet.mjs)
 //   GET  /v1/carnet?mois=AAAA-MM         carnet de route du mois, en CSV
+//   GET  /v1/compteurs                   relevés du compteur et contrôle GPS, par véhicule
+//   POST /v1/compteurs {"vehicule", "km", "heure"?} relevé saisi au bureau ; {"annuler": id}
 //   POST /v1/diag {"lignes": [...]}      relevé de diagnostic du téléphone, écrit au journal
 //
 // Le préfixe /voiture est accepté devant chaque chemin (relais derrière nginx).
@@ -343,8 +345,9 @@ const carnet = PROFIL.carnet
 
 function consigneCarnet() {
   return `\n\nCarnet de route : le registre des trajets est le fichier ${carnet.fichier} (JSON, un objet par ` +
-    'trajet, heures en UTC, distances en kilomètres). Lisez-le pour toute question sur les trajets, les ' +
-    'kilomètres ou les motifs. Vous ne pouvez pas le modifier.';
+    'trajet dans « trajets », heures en UTC, distances GPS en kilomètres ; relevés du compteur de chaque ' +
+    'véhicule dans « compteurs », un relevé dicté valant pour le début de son trajet). Lisez-le pour toute ' +
+    'question sur les trajets, les kilomètres, le compteur ou les motifs. Vous ne pouvez pas le modifier.';
 }
 
 // --- HTTP ------------------------------------------------------------------
@@ -428,6 +431,14 @@ const serveur = http.createServer(async (req, res) => {
       if (!carnet) return repondre(res, 404, { erreur: 'carnet de route désactivé' });
       const code = carnet.evenement(JSON.parse((await lireCorps(req)) || '{}'));
       return repondre(res, code, code === 200 ? { ok: true } : { erreur: 'événement illisible' });
+    }
+
+    // Relevés du compteur : lecture et saisie au bureau (relevé initial, 31 décembre, cession).
+    if (chemin === '/v1/compteurs' && (req.method === 'GET' || req.method === 'POST')) {
+      if (!carnet) return repondre(res, 404, { erreur: 'carnet de route désactivé' });
+      if (req.method === 'GET') return repondre(res, 200, carnet.releves());
+      const r = carnet.saisirReleve(JSON.parse((await lireCorps(req)) || '{}'));
+      return repondre(res, r.code, r.corps);
     }
 
     // Relevé de diagnostic de l'application (0.2.1) : états de la veille, de la connexion à
