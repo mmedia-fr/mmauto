@@ -1,4 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- Messagerie par notifications (lecture et réponse par Android Auto) et, depuis la 0.4.0,
+     écran à gabarits de catégorie messagerie (VoitureService). -->
 <automotiveApp>
     <uses name="notification" />
+    <uses name="template" />
 </automotiveApp>

@@ -35,8 +35,8 @@ fichier des empreintes `SHA256SUMS-X.Y.Z.txt` et sa signature.
 
 1. Télécharger l'APK depuis le téléphone et l'installer (autoriser l'installation depuis le
    navigateur si Android le demande).
-2. Ouvrir MMauto : autoriser les notifications ; saisir l'adresse du relais et son jeton, puis
-   « Enregistrer et tester ».
+2. Ouvrir MMauto : autoriser les notifications et le micro (« Autoriser le micro ») ; saisir
+   l'adresse du relais et son jeton, puis « Enregistrer et tester ».
 3. « Ne pas restreindre en arrière-plan » : sans cela, Android endort la veille.
 4. Carnet de route : « Autoriser la localisation », puis « Toujours autoriser » dans l'écran
    d'Android qui s'ouvre. Sans cette autorisation, le carnet reste inactif et MMauto accueille
@@ -44,6 +44,9 @@ fichier des empreintes `SHA256SUMS-X.Y.Z.txt` et sa signature.
 5. Android Auto n'affiche pas une application installée hors du Play Store sans réglage : dans
    les paramètres d'Android Auto, toucher dix fois la version pour activer le mode développeur,
    puis, dans le menu des paramètres pour les développeurs, cocher « Sources inconnues ».
+6. Après un redémarrage du téléphone ou une mise à jour, ouvrir MMauto une fois : Android ne
+   prête le micro en arrière-plan qu'à un service démarré pendant que l'application était
+   ouverte, et le bouton « Parler » en dépend.
 
 **Mises à jour.** Comme MMail et MMdedit, MMauto demande une fois par jour à l'API de GitHub la
 dernière version publiée de ce dépôt, jamais en voiture. Si elle est plus récente, une
@@ -212,7 +215,9 @@ note pour le bureau), `erreur`.
   sortie structurée (destination, motif, nature professionnelle ou personnelle, client, demande
   annexe), et la confirmation est lue au conducteur. GPS en haute précision toutes les 5 s
   pendant le trajet ; distance = somme des segments, points imprécis ou aberrants écartés ;
-  véhicule = nom de l'appareil Bluetooth de la voiture ; arrivée retenue 3 minutes après la
+  véhicule = nom de l'appareil Bluetooth de la voiture (profil mains libres ; depuis la 0.4.1,
+  casques, écouteurs et autres appareils portés sont écartés d'après leur classe Bluetooth, et
+  l'autoradio passe devant tout autre appareil) ; arrivée retenue 3 minutes après la
   déconnexion. Sans réponse au départ, la question est posée à l'arrivée. Si l'interprétation
   échoue, la dictée est gardée telle quelle et l'interprétation reprise plus tard.
 - **Relevés du compteur** : la distance d'un trajet vient du GPS ; le compteur n'est connu que
@@ -234,12 +239,22 @@ note pour le bureau), `erreur`.
     par le GPS, GPS au-delà du compteur, ou compteur en recul ; les trajets sans distance et
     ceux sans véhicule reconnu sont comptés à part. L'export du mois se termine par une section
     « Relevés du compteur ».
+- **Écran dans Android Auto** (0.4.0, Car App Library, catégorie messagerie) : la conversation
+  en cours, les conversations précédentes, « Nouvelle conversation », et un bouton **micro**
+  (« Parler » sur les voitures plus anciennes). Le son vient du micro de la voiture et il est
+  reconnu par la reconnaissance vocale du téléphone (Android 13 et plus), sans l'assistant
+  d'Android Auto ; le texte part comme une réponse dictée (réponse à la question du carnet s'il
+  y en a une, sinon message à Claude). La messagerie par notifications reste en place : elle lit
+  les réponses à voix haute, et sert de repli si l'écran ne s'affiche pas. Cette catégorie est
+  en bêta chez Google : hors du Play Store, l'écran demande « Sources inconnues » (ci-dessus).
 - **Hors réseau** : les événements du carnet attendent dans une file persistante et partent
   dans l'ordre ; si le relais est injoignable au départ, le téléphone pose lui-même la question.
 
 **Ce qui sort du téléphone** : les dictées, les événements des trajets (heures, positions,
 distance, véhicule) et un relevé de diagnostic sans contenu ni position, vers le relais que
-vous hébergez ; une demande par jour à l'API de GitHub pour les nouvelles versions. Le relais
+vous hébergez ; la voix du bouton « Parler », au service de reconnaissance vocale du téléphone
+(celui que règle Android, qui peut travailler en ligne) ; une demande par jour à l'API de
+GitHub pour les nouvelles versions. Le relais
 nomme les lieux par le géocodage inverse de la Géoplateforme de l'IGN (`data.geopf.fr`), qui
 reçoit donc les coordonnées de départ et d'arrivée. Avec la note pour le bureau, le relais dépose
 le texte de la note sur le serveur IMAP du profil. Le journal du relais ne contient jamais le
@@ -252,6 +267,7 @@ cd android
 echo "sdk.dir=$HOME/android-sdk" > local.properties
 ./gradlew assembleDebug       # app/build/outputs/apk/debug/app-debug.apk
 ./gradlew assembleRelease     # APK non signé, à aligner (zipalign) puis signer (apksigner)
+./gradlew testReleaseUnitTest # essais unitaires (app/src/test)
 ```
 
 **Essai sans voiture** (émulateur, `adb root`) :

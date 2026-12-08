@@ -6,7 +6,7 @@ import android.content.Intent
 import androidx.core.app.RemoteInput
 import kotlin.concurrent.thread
 
-/** Actions de la notification : réponse dictée, marquage comme lu. */
+/** Actions de la notification : réponse dictée, marquage comme lu ; essai de « Parler » (adb root). */
 class ReponseReceiver : BroadcastReceiver() {
     override fun onReceive(ctx: Context, intent: Intent) {
         when (intent.action) {
@@ -20,6 +20,13 @@ class ReponseReceiver : BroadcastReceiver() {
                 envoyer(ctx, texte, goAsync())
             }
             Conversation.ACTION_LU -> Conversation.marquerLu(ctx)
+            // Essai de « Parler » sans relancer la veille (récepteur non exporté : adb root
+            // seulement) : la veille garde l'état où Android l'a démarrée, comme en voiture.
+            VeilleService.ACTION_ESSAI_DICTEE -> EssaiDictee.lancer(
+                ctx, intent.getStringExtra("phrase"), intent.getStringExtra("wav"),
+                intent.getBooleanExtra("local", false), intent.getIntExtra("silence", 0),
+                intent.getBooleanExtra("envoyer", false)
+            )
         }
     }
 

@@ -7,8 +7,9 @@ import java.net.HttpURLConnection
 import java.net.URL
 
 /**
- * Message tel que le relais le rend. Rôles : moi, claude, carnet, etat, avis, erreur.
- * [trajet] et [question] : question du carnet de route à laquelle répondre.
+ * Message tel que le relais le rend. Rôles : moi, claude, carnet, etat, avis, note, erreur.
+ * [trajet] et [question] : question du carnet de route à laquelle répondre. [fil] : la
+ * conversation ; [heure] : en ms, 0 si inconnue (écran de la voiture, 0.4.0).
  */
 data class MessageRelais(
     val seq: Long,
@@ -16,6 +17,8 @@ data class MessageRelais(
     val texte: String,
     val trajet: String? = null,
     val question: String? = null,
+    val fil: String? = null,
+    val heure: Long = 0,
 )
 
 data class Lecture(val messages: List<MessageRelais>, val dernier: Long, val enCours: Boolean)
@@ -106,7 +109,9 @@ class Relais(private val reglages: Reglages) {
                 add(
                     MessageRelais(
                         m.getLong("seq"), m.getString("role"), m.getString("texte"),
-                        m.optString("trajet").ifEmpty { null }, m.optString("question").ifEmpty { null }
+                        m.optString("trajet").ifEmpty { null }, m.optString("question").ifEmpty { null },
+                        m.optString("fil").ifEmpty { null },
+                        runCatching { java.time.Instant.parse(m.optString("heure")).toEpochMilli() }.getOrDefault(0L)
                     )
                 )
             }

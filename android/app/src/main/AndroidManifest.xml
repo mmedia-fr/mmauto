@@ -15,9 +15,24 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION" />
     <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
 
+    <!-- Bouton « Parler » : micro de la voiture (CarAudioRecord), lu par la reconnaissance
+         vocale d'Android sur le téléphone. -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <!-- Parade au refus du micro en arrière-plan : la veille passe en type « micro » le temps
+         d'une dictée (Android 14). -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
+
     <!-- CarConnection interroge le fournisseur d'Android Auto (visibilité des paquets). -->
     <queries>
         <provider android:authorities="androidx.car.app.connection" />
+        <!-- Service de reconnaissance vocale du téléphone (visibilité des paquets, Android 11+). -->
+        <intent>
+            <action android:name="android.speech.RecognitionService" />
+        </intent>
+        <!-- Synthèse vocale : essai de la dictée sans voiture. -->
+        <intent>
+            <action android:name="android.intent.action.TTS_SERVICE" />
+        </intent>
     </queries>
 
     <application
@@ -28,10 +43,17 @@
         android:supportsRtl="false"
         android:theme="@android:style/Theme.Material.Light.NoActionBar">
 
-        <!-- Déclare l'application à Android Auto comme messagerie par notifications. -->
+        <!-- Déclare l'application à Android Auto : messagerie par notifications et, depuis la
+             0.4.0, écran à gabarits (VoitureService). -->
         <meta-data
             android:name="com.google.android.gms.car.application"
             android:resource="@xml/automotive_app_desc" />
+
+        <!-- Niveau de Car API le plus bas accepté : l'écran s'adapte en deçà de 7 (lignes
+             simples) et de 5 (pas de « Parler ») ; la notification reste dans tous les cas. -->
+        <meta-data
+            android:name="androidx.car.app.minCarApiLevel"
+            android:value="1" />
 
         <activity
             android:name=".MainActivity"
@@ -46,7 +68,19 @@
         <service
             android:name=".VeilleService"
             android:exported="false"
-            android:foregroundServiceType="remoteMessaging|location" />
+            android:foregroundServiceType="remoteMessaging|location|microphone" />
+
+        <!-- Écran de MMauto dans Android Auto : messagerie à gabarits (0.4.0). -->
+        <service
+            android:name=".VoitureService"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher"
+            android:label="@string/nom">
+            <intent-filter>
+                <action android:name="androidx.car.app.CarAppService" />
+                <category android:name="androidx.car.app.category.MESSAGING" />
+            </intent-filter>
+        </service>
 
         <receiver
             android:name=".ReponseReceiver"
