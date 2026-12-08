@@ -2,6 +2,7 @@ package fr.mmedia.claudevoiture
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.bluetooth.BluetoothClass
 import android.bluetooth.BluetoothManager
 import android.bluetooth.BluetoothProfile
 import android.content.Context
@@ -90,13 +91,7 @@ class Carnet(private val service: VeilleService) {
         Log.i(TAG, "départ $id")
         Diag.noter(ctx, "carnet : trajet ${id.take(8)} ouvert")
         suivreGps()
-        vehicule { nom ->
-            val c = courant()
-            if (nom != null && c != null && c.getString("id") == id) {
-                c.put("vehicule", nom)
-                enregistrer(c)
-            }
-        }
+        retenirVehicule(id, 1)
         annonce = service.lifecycleScope.launch { annoncerDepart(id) }
     }
 
@@ -264,31 +259,63 @@ class Carnet(private val service: VeilleService) {
     }.getOrNull()
 
     // --- Véhicule : nom de l'appareil Bluetooth de la voiture (profil mains libres) ---
+    //
+    // Un casque ou des écouteurs connectés en même temps ne sont pas la voiture (avant la 0.4.1, un
+    // casque connecté le premier était pris pour elle) : ils sont écartés d'après leur classe
+    // Bluetooth, et l'autoradio ou le kit mains libres passe devant tout autre appareil. Sans
+    // appareil retenu, la recherche reprend toutes les [VEHICULE_PAUSE] ms, [VEHICULE_ESSAIS] fois
+    // au plus, tant que le trajet est en cours : la voiture peut se connecter après le casque.
+    // Le relais complète le véhicule du trajet à l'arrivée s'il ne l'a pas reçu au départ.
 
+    private fun retenirVehicule(id: String, essai: Int) {
+        vehicule { nom, vus ->
+            val c = courant()?.takeIf { it.getString("id") == id && !it.has("vehicule") } ?: return@vehicule
+            if (nom != null) {
+                c.put("vehicule", nom)
+                enregistrer(c)
+            }
+            if (nom != null || essai >= VEHICULE_ESSAIS) {
+                Diag.noter(ctx, "carnet : véhicule ${nom?.let { "« $it »" } ?: "inconnu"} (essai $essai), appareils mains libres : ${vus.ifEmpty { "aucun" }}")
+            } else {
+                service.lifecycleScope.launch {
+                    delay(VEHICULE_PAUSE)
+                    retenirVehicule(id, essai + 1)
+                }
+            }
+        }
+    }
+
+    /** Appareils mains libres connectés : nom retenu pour le véhicule, et description pour le diagnostic. */
     @SuppressLint("MissingPermission")
-    private fun vehicule(rappel: (String?) -> Unit) {
+    private fun vehicule(rappel: (String?, String) -> Unit) {
         if (Build.VERSION.SDK_INT >= 31 &&
             ctx.checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED
-        ) return rappel(null)
-        val bt = ctx.getSystemService(BluetoothManager::class.java)?.adapter ?: return rappel(null)
+        ) return rappel(null, "autorisation Bluetooth absente")
+        val bt = ctx.getSystemService(BluetoothManager::class.java)?.adapter ?: return rappel(null, "Bluetooth indisponible")
         val demande = runCatching {
             bt.getProfileProxy(ctx, object : BluetoothProfile.ServiceListener {
                 override fun onServiceConnected(profil: Int, proxy: BluetoothProfile) {
-                    val nom = runCatching { proxy.connectedDevices.firstOrNull()?.name }.getOrNull()
+                    val appareils = runCatching { proxy.connectedDevices.toList() }.getOrDefault(emptyList())
                     runCatching { bt.closeProfileProxy(profil, proxy) }
-                    rappel(nom)
+                    val vus = appareils.map { a ->
+                        runCatching { a.name }.getOrNull() to runCatching { a.bluetoothClass?.deviceClass }.getOrNull()
+                    }
+                    rappel(choisirVehicule(vus), decrireAppareils(vus))
                 }
 
                 override fun onServiceDisconnected(profil: Int) {}
             }, BluetoothProfile.HEADSET)
         }.getOrDefault(false)
-        if (!demande) rappel(null)
+        if (!demande) rappel(null, "profil mains libres indisponible")
     }
 
     companion object {
         private const val TAG = "MMautoCarnet"
         const val QUESTION = "Vers où va-t-on, et pour quoi faire ?"
         const val DELAI_FIN = 3 * 60_000L
+        private const val VEHICULE_ESSAIS = 6
+        private const val VEHICULE_PAUSE = 10_000L
+        private const val MAJEURE = 0x1F00
         private const val FILE_MAX = 500
         private val verrouFile = Any()
         private val verrouEnvoi = Any()
@@ -299,6 +326,25 @@ class Carnet(private val service: VeilleService) {
                 ctx.checkSelfPermission(Manifest.permission.ACCESS_BACKGROUND_LOCATION) == PackageManager.PERMISSION_GRANTED
 
         fun iso(ms: Long): String = Instant.ofEpochMilli(ms).toString()
+
+        /** Rang d'un appareil comme véhicule : 0 autoradio ou mains libres, 1 autre, null casque ou écouteurs. */
+        internal fun rangVehicule(classe: Int?): Int? = when {
+            classe == null -> 1
+            classe == BluetoothClass.Device.AUDIO_VIDEO_CAR_AUDIO || classe == BluetoothClass.Device.AUDIO_VIDEO_HANDSFREE -> 0
+            classe == BluetoothClass.Device.AUDIO_VIDEO_WEARABLE_HEADSET || classe == BluetoothClass.Device.AUDIO_VIDEO_HEADPHONES -> null
+            (classe and MAJEURE) == BluetoothClass.Device.Major.WEARABLE -> null
+            else -> 1
+        }
+
+        /** Véhicule parmi les appareils mains libres connectés (nom, classe), dans leur ordre. */
+        internal fun choisirVehicule(vus: List<Pair<String?, Int?>>): String? =
+            vus.mapNotNull { (nom, classe) -> rangVehicule(classe)?.takeIf { nom != null }?.let { it to nom } }
+                .minByOrNull { it.first }?.second
+
+        internal fun decrireAppareils(vus: List<Pair<String?, Int?>>): String =
+            vus.joinToString { (nom, classe) ->
+                "« ${nom ?: "?"} » ${classe?.let { "0x%04x".format(it) } ?: "classe ?"}${if (rangVehicule(classe) == null) " écarté" else ""}"
+            }
 
         /** Une question du carnet attend sa réponse : la prochaine dictée lui revient. */
         fun questionPosee(ctx: Context, id: String, nature: String?, texte: String) {

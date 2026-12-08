@@ -32,6 +32,11 @@ class Reglages(ctx: Context) {
         get() = p.getString("historique", "[]") ?: "[]"
         set(v) = p.edit().putString("historique", v).apply()
 
+    /** Messages du relais pour l'écran de la voiture (Historique, 0.4.0), tableau JSON. */
+    var historiqueRelais: String
+        get() = p.getString("historiqueRelais", "[]") ?: "[]"
+        set(v) = p.edit().putString("historiqueRelais", v).apply()
+
     // --- Carnet de route ---
 
     /** Trajet en cours (JSON), vide hors trajet. */

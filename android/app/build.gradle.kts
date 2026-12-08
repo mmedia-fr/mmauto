@@ -13,7 +13,7 @@ android {
         targetSdk = 34
         // Minutes depuis 1970 : chaque construction remplace la précédente sans calcul à la main.
         versionCode = (System.currentTimeMillis() / 60000).toInt()
-        versionName = "0.3.0"
+        versionName = "0.4.1"
     }
 
     buildTypes {
@@ -29,6 +29,9 @@ android {
     kotlinOptions {
         jvmTarget = "17"
     }
+    testOptions {
+        unitTests.isReturnDefaultValues = true
+    }
 }
 
 dependencies {
@@ -36,7 +39,11 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-service:2.8.4")
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.4")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
-    // Seulement pour CarConnection : savoir quand le téléphone est relié à la voiture
-    // (accueil, et début et fin des trajets du carnet de route).
-    implementation("androidx.car.app:app:1.4.0")
+    // CarConnection (accueil, début et fin des trajets du carnet de route) et, depuis la 0.4.0,
+    // l'écran à gabarits de la messagerie : conversation, relecture, « Parler » (CarAudioRecord).
+    implementation("androidx.car.app:app:1.7.0")
+
+    testImplementation("junit:junit:4.13.2")
+    // org.json d'Android n'existe pas hors du téléphone : la vraie bibliothèque pour les essais.
+    testImplementation("org.json:json:20240303")
 }

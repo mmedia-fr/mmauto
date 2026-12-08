@@ -20,6 +20,7 @@ object Diag {
     private const val MAX = 300
     private const val LOT = 25
     private val verrou = Any()
+    private val verrouEnvoi = Any()
     private val envoi = Executors.newSingleThreadExecutor()
 
     fun noter(ctx: Context, texte: String) {
@@ -39,8 +40,12 @@ object Diag {
 
     fun enAttente(ctx: Context): Boolean = synchronized(verrou) { JSONArray(Reglages(ctx).fileDiag).length() > 0 }
 
-    /** Envoie le relevé en attente ; le garde tant que le relais ne l'a pas reçu. */
-    fun envoyerSync(ctx: Context) {
+    /**
+     * Envoie le relevé en attente ; le garde tant que le relais ne l'a pas reçu. Un envoi à la
+     * fois : la veille et l'envoi de [noter] partaient en même temps avec le même lot, et le
+     * relais écrivait des lignes en double (0.4.0).
+     */
+    fun envoyerSync(ctx: Context): Unit = synchronized(verrouEnvoi) {
         val r = Reglages(ctx)
         if (!r.configure) return
         while (true) {

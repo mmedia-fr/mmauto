@@ -26,8 +26,8 @@ import java.util.Locale
 import kotlin.concurrent.thread
 
 /**
- * Écran de réglage et d'essai, à l'arrêt seulement. En voiture, tout passe par
- * la notification et Android Auto.
+ * Écran de réglage et d'essai, à l'arrêt seulement. En voiture, tout passe par Android Auto :
+ * l'écran à gabarits ([VoitureService], 0.4.0) et la notification de messagerie.
  *
  * Réglage par adb (sans saisie sur le téléphone) :
  *   am start -n fr.mmedia.claudevoiture/.MainActivity --es jeton <jeton> [--es url <url>]
@@ -38,6 +38,7 @@ class MainActivity : Activity() {
     private lateinit var version: TextView
     private lateinit var majBouton: Button
     private lateinit var etatCarnet: TextView
+    private lateinit var etatMicro: TextView
     private lateinit var fil: TextView
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -91,6 +92,13 @@ class MainActivity : Activity() {
         col.addView(bouton("Exporter le carnet du mois") { exporter(0) })
         col.addView(bouton("Exporter le carnet du mois précédent") { exporter(-1) })
 
+        col.addView(titre("Bouton « Parler » en voiture"))
+        etatMicro = TextView(this)
+        col.addView(etatMicro)
+        col.addView(bouton("Autoriser le micro") {
+            requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), DEMANDE_MICRO)
+        })
+
         col.addView(titre("Essai à l'arrêt"))
         val saisie = EditText(this).apply { hint = "Message à Claude" }
         col.addView(saisie)
@@ -131,6 +139,7 @@ class MainActivity : Activity() {
         super.onResume()
         montrerFil()
         montrerCarnet()
+        montrerMicro()
         montrerVersion()
         MiseAJour.verifierSiDu(this) { runOnUiThread { if (!isDestroyed) montrerVersion() } }
     }
@@ -172,6 +181,19 @@ class MainActivity : Activity() {
         } + if (attente > 0) " Envois en attente : $attente." else ""
     }
 
+    /** Micro de la voiture : autorisation de MMauto, Android 13 et service de reconnaissance. */
+    private fun montrerMicro() {
+        val accorde = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        etatMicro.text = when {
+            Build.VERSION.SDK_INT < 33 -> "Indisponible : il faut Android 13 au moins. Répondez par la notification."
+            !ReconnaissanceAndroid.disponible(this) -> "Indisponible : aucun service de reconnaissance vocale sur le téléphone."
+            !accorde -> "Micro non autorisé : appuyez sur « Autoriser le micro »."
+            else -> "Prêt : micro autorisé, reconnaissance vocale du téléphone. Après un redémarrage du " +
+                "téléphone ou une mise à jour, ouvrez MMauto une fois : Android ne prête le micro qu'à une " +
+                "veille démarrée écran ouvert."
+        }
+    }
+
     /** Localisation précise (et Bluetooth, pour le nom du véhicule), puis « tout le temps ». */
     private fun autoriserCarnet() {
         val premieres = mutableListOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION)
@@ -190,6 +212,7 @@ class MainActivity : Activity() {
 
     override fun onRequestPermissionsResult(code: Int, permissions: Array<out String>, resultats: IntArray) {
         super.onRequestPermissionsResult(code, permissions, resultats)
+        if (code == DEMANDE_MICRO) return montrerMicro()
         if (code == DEMANDE_LOCALISATION &&
             checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
         ) {
@@ -257,5 +280,6 @@ class MainActivity : Activity() {
         private const val DEMANDE_NOTIFICATIONS = 1
         private const val DEMANDE_LOCALISATION = 2
         private const val DEMANDE_ARRIERE_PLAN = 3
+        private const val DEMANDE_MICRO = 4
     }
 }

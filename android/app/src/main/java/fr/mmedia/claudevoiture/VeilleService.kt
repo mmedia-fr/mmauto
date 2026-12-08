@@ -39,8 +39,12 @@ class VeilleService : LifecycleService() {
     /** Essai sans voiture (adb, en root) : force l'état de la connexion. */
     private var simulation: Boolean? = null
 
+    /** Parade du bouton « Parler » : service de type « micro » le temps d'une dictée. */
+    private var micro = false
+
     override fun onCreate() {
         super.onCreate()
+        courant = this
         reglages = Reglages(this)
         carnet = Carnet(this)
         Conversation.canaux(this)
@@ -71,6 +75,7 @@ class VeilleService : LifecycleService() {
 
     override fun onDestroy() {
         Diag.noter(this, "veille arrêtée")
+        if (courant === this) courant = null
         super.onDestroy()
     }
 
@@ -84,7 +89,8 @@ class VeilleService : LifecycleService() {
         return "veille démarrée : version $version, configurée ${oui(reglages.configure)}, " +
             "notifications ${oui(notif)}, localisation précise ${oui(accorde(android.Manifest.permission.ACCESS_FINE_LOCATION))}, " +
             "en arrière-plan ${oui(accorde(android.Manifest.permission.ACCESS_BACKGROUND_LOCATION))}, " +
-            "hors économie d'énergie ${oui(energie)}, trajet en cours ${oui(reglages.trajetCourant.isNotEmpty())}"
+            "hors économie d'énergie ${oui(energie)}, micro ${oui(accorde(android.Manifest.permission.RECORD_AUDIO))}, " +
+            "trajet en cours ${oui(reglages.trajetCourant.isNotEmpty())}"
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -97,6 +103,11 @@ class VeilleService : LifecycleService() {
                 Diag.noter(this, "simulation de la voiture : " + (simulation?.let { if (it) "en voiture" else "hors voiture" } ?: "levée"))
                 majVoiture()
             }
+            ACTION_ESSAI_DICTEE -> EssaiDictee.lancer(
+                this, intent.getStringExtra("phrase"), intent.getStringExtra("wav"),
+                intent.getBooleanExtra("local", false), intent.getIntExtra("silence", 0),
+                intent.getBooleanExtra("envoyer", false)
+            )
         }
         majEcoute()
         return START_STICKY
@@ -161,6 +172,8 @@ class VeilleService : LifecycleService() {
                     reglages.dernierVu = relais.messages(0, 0).dernier
                 }
                 val l = relais.messages(reglages.dernierVu, ATTENTE_S)
+                // Écran de la voiture (0.4.0) : conversation et relecture.
+                Historique.ajouter(this, l.messages, l.dernier)
                 for (m in l.messages) {
                     if (m.role != "moi") {
                         Conversation.ajouter(
@@ -192,8 +205,36 @@ class VeilleService : LifecycleService() {
         boucle = null
     }
 
-    /** Notification de veille ; type « localisation » ajouté pendant le suivi d'un trajet. */
-    internal fun premierPlan() {
+    /**
+     * Parade au refus du micro en arrière-plan (bouton « Parler » de l'écran de la voiture) :
+     * Android 14 ne prête le micro qu'à une application au premier plan, ou à un service de
+     * premier plan de type « micro ». Rend le résultat, pour le relevé. Android peut refuser
+     * ce type à un service démarré en arrière-plan : la dictée est tentée quand même.
+     */
+    fun prendreMicro(): String {
+        if (Build.VERSION.SDK_INT < 33) return "sans objet (Android ${Build.VERSION.SDK_INT})"
+        micro = true
+        return try {
+            premierPlan(strict = true)
+            "acceptée"
+        } catch (e: Exception) {
+            micro = false
+            runCatching { premierPlan() }
+            "refusée : ${e.javaClass.simpleName} ${e.message ?: ""}".take(220)
+        }
+    }
+
+    fun rendreMicro() {
+        if (!micro) return
+        micro = false
+        runCatching { premierPlan() }
+    }
+
+    /**
+     * Notification de veille ; type « localisation » ajouté pendant le suivi d'un trajet, type
+     * « micro » le temps d'une dictée. [strict] : une erreur remonte au lieu d'être rattrapée.
+     */
+    internal fun premierPlan(strict: Boolean = false) {
         val ouvrir = PendingIntent.getActivity(
             this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE
         )
@@ -213,6 +254,11 @@ class VeilleService : LifecycleService() {
             .build()
         var type = if (Build.VERSION.SDK_INT >= 34) ServiceInfo.FOREGROUND_SERVICE_TYPE_REMOTE_MESSAGING else 0
         if (gps) type = type or ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION
+        if (micro && Build.VERSION.SDK_INT >= 30) type = type or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+        if (strict) {
+            ServiceCompat.startForeground(this, ID_VEILLE, n, type)
+            return
+        }
         try {
             ServiceCompat.startForeground(this, ID_VEILLE, n, type)
             if (gps) Log.i(TAG, "premier plan : messagerie et localisation")
@@ -220,7 +266,10 @@ class VeilleService : LifecycleService() {
             // Android refuse le type « localisation » sans l'autorisation « tout le temps » :
             // la veille continue, le trajet sera relevé avec moins de points.
             Log.w(TAG, "premier plan « localisation » refusé : ${e.message}")
-            ServiceCompat.startForeground(this, ID_VEILLE, n, type and ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION.inv())
+            micro = false
+            var reduit = type and ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION.inv()
+            if (Build.VERSION.SDK_INT >= 30) reduit = reduit and ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE.inv()
+            ServiceCompat.startForeground(this, ID_VEILLE, n, reduit)
         }
     }
 
@@ -231,6 +280,11 @@ class VeilleService : LifecycleService() {
         const val ACTION_ECOUTER = "fr.mmedia.claudevoiture.ECOUTER"
         const val ACTION_SALUER = "fr.mmedia.claudevoiture.SALUER"
         const val ACTION_SIMULER = "fr.mmedia.claudevoiture.SIMULER"
+        const val ACTION_ESSAI_DICTEE = "fr.mmedia.claudevoiture.ESSAI_DICTEE"
+
+        /** Veille en marche (même processus que l'écran de la voiture), pour la parade du micro. */
+        @Volatile var courant: VeilleService? = null
+            private set
 
         fun demarrer(ctx: Context, action: String? = null) {
             val i = Intent(ctx, VeilleService::class.java)
