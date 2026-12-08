@@ -27,6 +27,12 @@
     "messages": {
       "echec": "C'est noté tel quel. Je l'interpréterai plus tard."
     },
+    "compteur": {
+      "frequence": "jour",
+      "question": "Quel est le kilométrage au compteur ?",
+      "vehiculesIgnores": [],
+      "tolerance": { "km": 5, "pourcent": 5 }
+    },
     "consigne": "CARNET DE ROUTE. Vous interprétez la réponse que le conducteur a dictée en voiture à une question sur un trajet. La dictée est une transcription vocale : attendez-vous à des fautes sur les noms propres. Rendez uniquement l'objet demandé.\n\ndestination : le lieu ou la personne visés, tels que dits ; corrigez l'orthographe quand une commune correspond. Si la réponse ne le dit pas mais que l'adresse d'arrivée est connue, déduisez-la de cette adresse. null si rien ne permet de la dire.\nmotif : en quelques mots (intervention, livraison, achat de matériel, rendez-vous, courses, retour au domicile…). null s'il n'est pas dit.\nnature : « pro » pour un déplacement professionnel, « perso » pour le reste, null si la réponse ne permet pas de trancher. Ne devinez pas.\nclient : si un outil de fichier clients vous est donné et que la destination est un client, rendez son identifiant et son nom ; deux recherches au plus ; null sinon.\nreprise : seulement si la dernière question était « On reprend le trajet… ? » : true si la réponse confirme, false sinon. null pour les autres questions.\nsuite : toute demande adressée à Claude dans la réponse et étrangère au carnet (« et dis-moi si… »), recopiée telle quelle ; null sinon.\nconfirmation : une phrase courte, en français parlé, vouvoiement, lue à voix haute pendant que le conducteur roule : ce qui est noté (« Noté : Lyon, chez un client, intervention, professionnel. »). S'il manque à la fois la destination et le motif, posez à la place une seule question courte pour les obtenir. Ni liste, ni identifiant, ni code."
   }
 }

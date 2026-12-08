@@ -119,7 +119,8 @@ L'adresse à saisir dans l'application est alors `https://<votre domaine>/voitur
 - `consigne` : ajoutée aux instructions de la conversation (réponse courte, faite pour l'oral).
 - `carnet` : le carnet de route ; à retirer pour s'en passer. Questions posées, consigne et
   modèle de l'interprétation des réponses, fuseau horaire, adresse du géocodage inverse,
-  distance minimale d'un trajet retenu, délai de reprise d'un trajet interrompu.
+  distance minimale d'un trajet retenu, délai de reprise d'un trajet interrompu. Sa section
+  `compteur` règle les relevés du compteur kilométrique (ci-dessous) ; à retirer pour s'en passer.
 - `note` : `null`, ou la note pour le bureau (ci-dessous), seule écriture permise en voiture.
 
 **Profil en lecture seule.** Claude Code est lancé avec `--permission-mode dontAsk` (tout ce qui
@@ -174,7 +175,7 @@ install -m 600 /dev/null ~/.config/claude-voiture/note-imap.secret
 read -rs MDP && printf '%s\n' "$MDP" > ~/.config/claude-voiture/note-imap.secret; unset MDP
 ```
 
-Essais, sans réseau : `node --test relais/note.test.mjs`.
+Essais, sans réseau : `node --test relais/note.test.mjs relais/carnet.test.mjs`.
 
 ### API
 
@@ -189,6 +190,8 @@ En-tête `X-Voiture-Jeton` ; le préfixe `/voiture` est accepté devant chaque c
 | GET | `/v1/etat` | calcul en cours, fil courant |
 | POST | `/v1/trajets` `{"type": "depart"\|"arrivee"\|"reponse", "id", "heure", …}` | événement d'un trajet |
 | GET | `/v1/carnet?mois=AAAA-MM` | carnet de route du mois, en CSV (`;`, UTF-8 avec BOM) |
+| GET | `/v1/compteurs` | relevés du compteur et contrôle de cohérence avec le GPS, par véhicule |
+| POST | `/v1/compteurs` `{"vehicule", "km", "heure"?, "note"?}` ou `{"annuler": id, "motif"?}` | saisit un relevé (heure ISO 8601, maintenant par défaut), ou en annule un |
 | POST | `/v1/diag` `{"lignes": [{"n", "heure", "texte"}]}` | relevé de diagnostic du téléphone, écrit au journal |
 
 Rôles des messages : `moi`, `claude`, `carnet`, `etat` (avis d'attente, effacé par la
@@ -212,6 +215,25 @@ note pour le bureau), `erreur`.
   véhicule = nom de l'appareil Bluetooth de la voiture ; arrivée retenue 3 minutes après la
   déconnexion. Sans réponse au départ, la question est posée à l'arrivée. Si l'interprétation
   échoue, la dictée est gardée telle quelle et l'interprétation reprise plus tard.
+- **Relevés du compteur** : la distance d'un trajet vient du GPS ; le compteur n'est connu que
+  par un relevé daté, par véhicule, gardé dans `carnet.json` (`compteurs`).
+  - *Question* : au premier trajet de la période (`frequence` : `jour` ou `mois`) sur un
+    véhicule qui n'a pas de relevé dans cette période, la confirmation du motif se prolonge de
+    « Quel est le kilométrage au compteur ? », une fois par trajet au plus et tant que le trajet
+    est en cours. Les appareils de `vehiculesIgnores` ne sont jamais interrogés.
+  - *Réponse* : le nombre est lu par le relais lui-même, sans appel à Claude (« 123 456 »,
+    « 123456 km », « 12.345 »), et relu à voix haute (« Noté : 123 456 kilomètres au
+    compteur. »). Sans nombre, la dictée est traitée comme une réponse ordinaire au trajet.
+    Un relevé inférieur au précédent est redemandé une fois, puis gardé et marqué à vérifier.
+    Un relevé dicté vaut pour le début de son trajet.
+  - *Saisie au bureau* : `POST /v1/compteurs` (relevé initial, 31 décembre, vente du
+    véhicule…), sans arrêter le relais ; un relevé erroné s'annule et reste au registre.
+  - *Contrôle* : d'un relevé au suivant, l'écart du compteur est comparé au total des
+    kilomètres GPS des trajets du véhicule dans l'intervalle, avec une marge (`tolerance` :
+    5 km ou 5 % par défaut, la plus grande des deux). Avis : cohérent, kilomètres non relevés
+    par le GPS, GPS au-delà du compteur, ou compteur en recul ; les trajets sans distance et
+    ceux sans véhicule reconnu sont comptés à part. L'export du mois se termine par une section
+    « Relevés du compteur ».
 - **Hors réseau** : les événements du carnet attendent dans une file persistante et partent
   dans l'ordre ; si le relais est injoignable au départ, le téléphone pose lui-même la question.
 
