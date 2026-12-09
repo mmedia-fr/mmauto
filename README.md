@@ -241,7 +241,8 @@ note pour le bureau), `erreur`.
     « Relevés du compteur ».
 - **Écran dans Android Auto** (0.4.0, Car App Library, catégorie messagerie) : la conversation
   en cours, les conversations précédentes, « Nouvelle conversation », et un bouton **micro**
-  (« Parler » sur les voitures plus anciennes). Le son vient du micro de la voiture et il est
+  (« Parler » sur les voitures plus anciennes). Le son vient du micro de la voiture (depuis la
+  0.4.2 : celui des 0.4.0 et 0.4.1 ne captait rien, faute de l'artefact `app-projected`) et il est
   reconnu par la reconnaissance vocale du téléphone (Android 13 et plus), sans l'assistant
   d'Android Auto ; le texte part comme une réponse dictée (réponse à la question du carnet s'il
   y en a une, sinon message à Claude). La messagerie par notifications reste en place : elle lit
