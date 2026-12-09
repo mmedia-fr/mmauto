@@ -19,22 +19,24 @@ import java.util.Locale
  *
  *   am start-foreground-service -n fr.mmedia.claudevoiture/.VeilleService \
  *     -a fr.mmedia.claudevoiture.ESSAI_DICTEE --es phrase "…" [--es wav <fichier>] \
- *     [--ei silence <ms>] [--ez envoyer true] [--ez local true]
+ *     [--ei silence <ms>] [--ez envoyer true] [--ez local true] [--ez relais true]
  *
  * ou, sans relancer la veille (elle garde l'état où Android l'a démarrée, comme en voiture) :
  *   am broadcast -n fr.mmedia.claudevoiture/.ReponseReceiver -a fr.mmedia.claudevoiture.ESSAI_DICTEE …
  *
  * [silence] : silence ajouté après la phrase, pour éprouver la fin de parole ; [envoyer] : le
- * texte part au relais comme une dictée ; [local] : reconnaissance sur l'appareil.
+ * texte part au relais comme une dictée ; [local] : reconnaissance sur l'appareil ; [relais] :
+ * transcription par le relais (0.5.0), sans repli (sans [envoyer], le relais rend le texte
+ * sans le traiter).
  */
 object EssaiDictee {
     private const val TAG = "MMautoDictee"
     private var tts: TextToSpeech? = null
     private var parler: Parler? = null
 
-    fun lancer(ctx: Context, phrase: String?, wav: String?, surAppareil: Boolean, silenceMs: Int, envoyer: Boolean) {
+    fun lancer(ctx: Context, phrase: String?, wav: String?, surAppareil: Boolean, silenceMs: Int, envoyer: Boolean, relais: Boolean = false) {
         val app = ctx.applicationContext
-        if (wav != null) return reconnaitre(app, File(wav), surAppareil, silenceMs, envoyer)
+        if (wav != null) return reconnaitre(app, File(wav), surAppareil, silenceMs, envoyer, relais)
         val texte = phrase ?: "Note pour le bureau : rappeler le fournisseur demain matin."
         val fichier = File(app.getExternalFilesDir(null), "essai-dictee.wav")
         tts?.shutdown()
@@ -51,7 +53,7 @@ object EssaiDictee {
                 override fun onStart(id: String?) {}
                 override fun onDone(id: String?) {
                     Log.i(TAG, "essai : phrase synthétisée, ${fichier.length()} octets")
-                    Handler(Looper.getMainLooper()).post { reconnaitre(app, fichier, surAppareil, silenceMs, envoyer) }
+                    Handler(Looper.getMainLooper()).post { reconnaitre(app, fichier, surAppareil, silenceMs, envoyer, relais) }
                 }
 
                 @Deprecated("API 21")
@@ -64,9 +66,10 @@ object EssaiDictee {
         tts = t
     }
 
-    private fun reconnaitre(ctx: Context, fichier: File, surAppareil: Boolean, silenceMs: Int, envoyer: Boolean) {
+    private fun reconnaitre(ctx: Context, fichier: File, surAppareil: Boolean, silenceMs: Int, envoyer: Boolean, relais: Boolean) {
         parler?.annuler()
-        Log.i(TAG, "essai : ${fichier.name}, silence $silenceMs ms, envoi ${if (envoyer) "oui" else "non"}, reconnaissance ${if (surAppareil) "sur l'appareil" else "par défaut"}")
+        Log.i(TAG, "essai : ${fichier.name}, silence $silenceMs ms, envoi ${if (envoyer) "oui" else "non"}, reconnaissance " +
+            if (relais) "par le relais" else if (surAppareil) "sur l'appareil" else "par défaut")
         val p = Parler(
             ctx, carApi = 0,
             fabriqueSource = { SourceWav(fichier, silenceMs) },
@@ -76,7 +79,10 @@ object EssaiDictee {
                 is Parler.Etat.Partiel -> "partiel « ${e.texte} »"
                 else -> e.javaClass.simpleName
             }) },
-            reconnaissance = ReconnaissanceAndroid(ctx, surAppareil = surAppareil),
+            fabriqueReconnaissance = {
+                if (relais) ReconnaissanceRelais(ctx, traiter = envoyer)
+                else ReconnaissanceAndroid(ctx, surAppareil = surAppareil)
+            },
             envoyer = envoyer,
         )
         parler = p

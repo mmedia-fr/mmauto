@@ -20,9 +20,9 @@ import kotlin.concurrent.thread
 
 /**
  * Dictée : une source de son et une reconnaissance, séparées pour pouvoir changer l'une sans
- * l'autre. Aujourd'hui, le micro de la voiture (CarAudioRecord) et le service de
- * reconnaissance d'Android sur le téléphone ; plus tard, peut-être, un envoi du son au relais
- * (une autre [Reconnaissance], la même [SourceAudio]).
+ * l'autre. Source : le micro de la voiture (CarAudioRecord). Reconnaissance : le service
+ * d'Android sur le téléphone ([ReconnaissanceAndroid]) ou, depuis la 0.5.0, le relais, qui
+ * transcrit le son lui-même ([ReconnaissanceRelais], sans repli sur celle du téléphone).
  */
 
 /** Source de son : PCM 16 bits, mono, petit-boutiste, à [frequence] Hz. */
@@ -48,12 +48,22 @@ interface RappelsDictee {
     /** La reconnaissance juge la parole finie : la source peut être fermée. */
     fun finParole() {}
 
-    /** Texte reconnu ; [code] : erreur survenue après des résultats partiels, dont le texte est repris. */
-    fun fini(texte: String, code: Int? = null)
+    /**
+     * Texte reconnu ; [code] : erreur survenue après des résultats partiels, dont le texte est repris.
+     * [transmise] non nulle : le relais a déjà traité la dictée (message à Claude ou réponse au
+     * carnet) ; il ne reste au téléphone qu'à mettre son propre état à jour, sans rien renvoyer.
+     */
+    fun fini(texte: String, code: Int? = null, transmise: Transmise? = null)
 
     /** [code] : erreur de `SpeechRecognizer`, ou l'une des erreurs propres de [ReconnaissanceAndroid]. */
     fun echec(code: Int, motif: String)
+
+    /** Compte rendu de la transcription par le relais, pour le relevé (sans contenu). */
+    fun relais(compteRendu: String) {}
 }
+
+/** Dictée déjà traitée par le relais : [trajet] non nul si c'était la réponse à la question du carnet. */
+data class Transmise(val trajet: String?)
 
 /** Transforme le son d'une [SourceAudio] en texte. Une seule dictée à la fois. */
 interface Reconnaissance {
@@ -61,6 +71,9 @@ interface Reconnaissance {
 
     /** Abandon : aucun rappel ne suit. */
     fun annuler()
+
+    /** Code de l'erreur qui empêche cette reconnaissance de servir sur ce téléphone, null si elle le peut. */
+    fun empechement(): Int? = null
 }
 
 /** Micro de la voiture, par Android Auto (Car API 5). Créée sur le fil principal. */
@@ -255,6 +268,12 @@ class ReconnaissanceAndroid(
                 principal.postDelayed(g, DELAI_REPONSE_MS)
             }
         }
+    }
+
+    override fun empechement(): Int? = when {
+        Build.VERSION.SDK_INT < 33 -> ERREUR_ANDROID
+        !disponible(ctx, surAppareil) -> ERREUR_SERVICE
+        else -> null
     }
 
     override fun annuler() {

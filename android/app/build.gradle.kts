@@ -13,7 +13,7 @@ android {
         targetSdk = 34
         // Minutes depuis 1970 : chaque construction remplace la précédente sans calcul à la main.
         versionCode = (System.currentTimeMillis() / 60000).toInt()
-        versionName = "0.4.2"
+        versionName = "0.5.0"
     }
 
     buildTypes {

@@ -14,6 +14,7 @@ import android.provider.Settings
 import android.text.InputType
 import android.view.View
 import android.widget.Button
+import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -46,6 +47,7 @@ class MainActivity : Activity() {
         reglages = Reglages(this)
         intent?.getStringExtra("url")?.let { reglages.url = it }
         intent?.getStringExtra("jeton")?.let { reglages.jeton = it }
+        if (intent?.hasExtra("dicteeRelais") == true) reglages.dicteeRelais = intent.getBooleanExtra("dicteeRelais", true)
         Conversation.canaux(this)
 
         val d = resources.displayMetrics.density
@@ -97,6 +99,14 @@ class MainActivity : Activity() {
         col.addView(etatMicro)
         col.addView(bouton("Autoriser le micro") {
             requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), DEMANDE_MICRO)
+        })
+        col.addView(CheckBox(this).apply {
+            text = "Transcription par le relais (décoché : reconnaissance du téléphone)"
+            isChecked = reglages.dicteeRelais
+            setOnCheckedChangeListener { _, coche ->
+                reglages.dicteeRelais = coche
+                montrerMicro()
+            }
         })
 
         col.addView(titre("Essai à l'arrêt"))
@@ -184,10 +194,14 @@ class MainActivity : Activity() {
     /** Micro de la voiture : autorisation de MMauto, Android 13 et service de reconnaissance. */
     private fun montrerMicro() {
         val accorde = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        val relais = reglages.dicteeRelais && reglages.configure
         etatMicro.text = when {
+            !accorde -> "Micro non autorisé : appuyez sur « Autoriser le micro »."
+            relais -> "Prêt : micro autorisé, son transcrit par le relais. Après un redémarrage du " +
+                "téléphone ou une mise à jour, ouvrez MMauto une fois : Android ne prête le micro qu'à une " +
+                "veille démarrée écran ouvert."
             Build.VERSION.SDK_INT < 33 -> "Indisponible : il faut Android 13 au moins. Répondez par la notification."
             !ReconnaissanceAndroid.disponible(this) -> "Indisponible : aucun service de reconnaissance vocale sur le téléphone."
-            !accorde -> "Micro non autorisé : appuyez sur « Autoriser le micro »."
             else -> "Prêt : micro autorisé, reconnaissance vocale du téléphone. Après un redémarrage du " +
                 "téléphone ou une mise à jour, ouvrez MMauto une fois : Android ne prête le micro qu'à une " +
                 "veille démarrée écran ouvert."

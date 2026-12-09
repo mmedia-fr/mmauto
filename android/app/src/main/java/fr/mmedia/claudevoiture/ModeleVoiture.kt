@@ -237,11 +237,15 @@ class BilanDictee(private val android: Int, private val carApi: Int) {
     var fin = "?"
     var envoi = "aucun"
 
+    /** Transcription par le relais (0.5.0) : choisie à l'appui, puis son compte rendu. */
+    var parRelais = false
+    var relais: String? = null
+
     private fun oui(b: Boolean) = if (b) "oui" else "non"
 
     fun appui(): String =
         "parler : appui (Android $android, Car API $carApi, micro autorisé ${oui(microAutorise)}, " +
-            "reconnaissance disponible ${oui(reconnaissanceDispo)})"
+            "reconnaissance disponible ${oui(reconnaissanceDispo)}" + (if (parRelais) ", transcription par le relais" else "") + ")"
 
     fun ligne(): String {
         val s = String.format(java.util.Locale.ROOT, "%.1f", dureeMs / 1000.0).replace('.', ',')
@@ -252,6 +256,7 @@ class BilanDictee(private val android: Int, private val carApi: Int) {
             else -> "pas de texte"
         }
         return "parler : fin par $fin ; focus audio $focus ; source $source, $octets octets en $s s ; " +
-            "parole ${oui(debutParole)}, $partiels partiels ; $resultat ; envoi $envoi"
+            "parole ${oui(debutParole)}, $partiels partiels ; $resultat ; envoi $envoi" +
+            (relais?.let { " ; relais : $it" } ?: if (parRelais) " ; relais : sans réponse" else "")
     }
 }

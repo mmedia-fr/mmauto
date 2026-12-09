@@ -14,6 +14,8 @@
 //   GET  /v1/sante                     sans jeton — vérifie que le relais répond
 //   GET  /v1/messages?apres=N&attente=S messages de numéro > N ; attend jusqu'à S s (≤ 50)
 //   POST /v1/messages {"texte": "..."}  dépose une dictée ; « nouvelle conversation » ouvre un fil
+//   POST /v1/dictee?trajet=ID            son d'une dictée, transcrit par le relais puis traité comme
+//                                        une dictée (transcription.mjs, section « transcription »)
 //   POST /v1/fil                        ouvre un nouveau fil (nouvelle session Claude)
 //   GET  /v1/etat                       état du relais (calcul en cours, fil courant)
 //   POST /v1/trajets {"type": ...}       carnet de route : départ, arrivée, réponse (carnet.mjs)
@@ -35,6 +37,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { creerCarnet } from './carnet.mjs';
 import { creerNotes } from './note.mjs';
+import { creerTranscription, lireTypeAudio, preparerSon } from './transcription.mjs';
 
 const ICI = path.dirname(fileURLToPath(import.meta.url));
 const HOME = process.env.HOME || os.homedir();
@@ -46,6 +49,10 @@ const FICHIER_EMPREINTE = process.env.VOITURE_EMPREINTE || path.join(HOME, '.con
 const CLAUDE = process.env.VOITURE_CLAUDE || path.join(HOME, '.local/bin/claude');
 const DOSSIER_CARNET = process.env.VOITURE_CARNET || path.join(DOSSIER_ETAT, 'carnet');
 const FICHIER_SECRET_NOTE = process.env.VOITURE_NOTE_SECRET || path.join(HOME, '.config/claude-voiture/note-imap.secret');
+const FICHIER_SECRET_TRANSCRIPTION =
+  process.env.VOITURE_TRANSCRIPTION_SECRET || path.join(HOME, '.config/claude-voiture/transcription.secret');
+const FICHIER_VOCABULAIRE_TRANSCRIPTION =
+  process.env.VOITURE_TRANSCRIPTION_VOCABULAIRE || path.join(HOME, '.config/claude-voiture/vocabulaire.json');
 const MESSAGES_GARDES = 200;
 const ATTENTE_MAX = 50;
 
@@ -350,6 +357,17 @@ function consigneCarnet() {
     'question sur les trajets, les kilomètres, le compteur ou les motifs. Vous ne pouvez pas le modifier.';
 }
 
+// --- Transcription de la voix --------------------------------------------------
+
+const transcription = PROFIL.transcription
+  ? creerTranscription({
+      profil: PROFIL,
+      fichierCle: PROFIL.transcription.cle ? FICHIER_SECRET_TRANSCRIPTION : null,
+      fichierVocabulaire: PROFIL.transcription.vocabulaireFichier ? FICHIER_VOCABULAIRE_TRANSCRIPTION : null,
+      journal,
+    })
+  : null;
+
 // --- HTTP ------------------------------------------------------------------
 
 function repondre(res, code, corps) {
@@ -371,6 +389,29 @@ function lireCorps(req) {
     });
     req.on('end', () => ok(Buffer.concat(morceaux).toString('utf8')));
     req.on('error', ko);
+  });
+}
+
+class TropLong extends Error {}
+
+// Corps binaire (son d'une dictée), [max] octets au plus. Au-delà, le reste est lu sans être
+// gardé, pour que le téléphone reçoive le refus (413) au lieu d'une connexion coupée.
+function lireOctets(req, max) {
+  return new Promise((ok, ko) => {
+    if (Number(req.headers['content-length']) > max) {
+      req.resume();
+      return ko(new TropLong());
+    }
+    let n = 0;
+    const morceaux = [];
+    req.on('data', (d) => {
+      n += d.length;
+      if (n <= max) morceaux.push(d);
+    });
+    req.on('end', () => (n > max ? ko(new TropLong()) : ok(Buffer.concat(morceaux))));
+    req.on('error', ko);
+    // Téléphone parti en cours d'envoi : sans effet si le corps a été lu en entier.
+    req.on('close', () => ko(new Error('envoi interrompu')));
   });
 }
 
@@ -418,6 +459,55 @@ const serveur = http.createServer(async (req, res) => {
       if (!texte) return repondre(res, 400, { erreur: 'texte vide' });
       const m = recevoir(texte.slice(0, 4000));
       return repondre(res, 202, { seq: m.seq });
+    }
+
+    // Dictée par la voix (MMauto 0.5.0) : le son, transcrit par le relais, puis traité exactement
+    // comme une dictée. `trajet` : le téléphone attend la réponse à une question du carnet pour ce
+    // trajet (comme pour POST /v1/trajets type « reponse ») ; sinon, message à Claude (comme POST
+    // /v1/messages : note pour le bureau, nouvelle conversation, acquiescement seul compris).
+    // `traiter=non` : texte seulement, que le téléphone fait suivre lui-même (réponse au carnet
+    // derrière des événements du trajet encore en attente dans sa file).
+    if (req.method === 'POST' && chemin === '/v1/dictee') {
+      if (!transcription) return repondre(res, 404, { erreur: 'transcription désactivée' });
+      const format = lireTypeAudio(req.headers['content-type']);
+      if (!format) return repondre(res, 415, { erreur: 'format audio non pris en charge' });
+      const trajet = url.searchParams.get('trajet');
+      const seulement = url.searchParams.get('traiter') === 'non';
+      if (trajet && !seulement && !carnet) return repondre(res, 404, { erreur: 'carnet de route désactivé' });
+      const heureParam = url.searchParams.get('heure');
+      const heure = heureParam && !Number.isNaN(Date.parse(heureParam)) ? heureParam : new Date().toISOString();
+      let octets;
+      try {
+        octets = await lireOctets(req, transcription.tailleMax);
+      } catch (e) {
+        if (e instanceof TropLong) return repondre(res, 413, { erreur: 'son trop long' });
+        throw e;
+      }
+      // Le téléphone abandonne quand le relais tarde, et passe à sa propre reconnaissance :
+      // une dictée dont il n'attend plus le résultat n'est pas traitée, sinon elle partirait deux fois.
+      const abandon = new AbortController();
+      res.on('close', () => {
+        if (!res.writableEnded) abandon.abort();
+      });
+      let r;
+      try {
+        r = await transcription.transcrire(preparerSon(octets, format), { signal: abandon.signal });
+      } catch (e) {
+        if (abandon.signal.aborted) return journal('dictée abandonnée par le téléphone pendant la transcription');
+        journal('transcription : échec', e.message);
+        return repondre(res, e.statut ?? 502, { erreur: e.message });
+      }
+      if (abandon.signal.aborted) return journal('dictée abandonnée par le téléphone, transcrite mais non traitée');
+      if (!r.texte) return repondre(res, 422, { erreur: 'rien entendu', ms: r.ms });
+      const texte = r.texte.slice(0, trajet ? 2000 : 4000);
+      if (seulement) return repondre(res, 200, { texte, voie: 'aucune', ms: r.ms });
+      if (trajet) {
+        const code = carnet.evenement({ type: 'reponse', id: trajet, heure, texte });
+        if (code !== 200) return repondre(res, 400, { erreur: 'trajet illisible', texte, ms: r.ms });
+        return repondre(res, 200, { texte, voie: 'carnet', ms: r.ms });
+      }
+      const m = recevoir(texte);
+      return repondre(res, 200, { texte, voie: 'claude', seq: m.seq, ms: r.ms });
     }
 
     if (req.method === 'POST' && chemin === '/v1/fil') {
@@ -482,7 +572,8 @@ const serveur = http.createServer(async (req, res) => {
   }
 });
 
-serveur.listen(PORT, HOTE, () => journal(`relais à l'écoute sur ${HOTE}:${PORT}`));
+// Port 0 (essais) : le système en choisit un, que le journal donne.
+serveur.listen(PORT, HOTE, () => journal(`relais à l'écoute sur ${HOTE}:${serveur.address().port}`));
 
 for (const s of ['SIGTERM', 'SIGINT']) {
   process.on(s, () => {

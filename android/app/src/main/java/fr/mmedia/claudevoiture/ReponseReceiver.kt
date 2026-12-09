@@ -25,12 +25,28 @@ class ReponseReceiver : BroadcastReceiver() {
             VeilleService.ACTION_ESSAI_DICTEE -> EssaiDictee.lancer(
                 ctx, intent.getStringExtra("phrase"), intent.getStringExtra("wav"),
                 intent.getBooleanExtra("local", false), intent.getIntExtra("silence", 0),
-                intent.getBooleanExtra("envoyer", false)
+                intent.getBooleanExtra("envoyer", false), intent.getBooleanExtra("relais", false)
             )
         }
     }
 
     companion object {
+        /**
+         * Dictée déjà traitée par le relais (transcription par le relais, 0.5.0) : le téléphone
+         * met seulement son état à jour, comme [envoyer] le ferait, sans rien renvoyer.
+         */
+        fun transmise(ctx: Context, texte: String, t: Transmise) {
+            val app = ctx.applicationContext
+            Conversation.ajouter(app, deMoi = true, texte = texte, alerter = false)
+            val reglages = Reglages(app)
+            reglages.attenteJusqua = System.currentTimeMillis() + 12 * 60_000
+            if (t.trajet != null) {
+                Diag.noter(app, "dictée transcrite par le relais, prise pour réponse au carnet (trajet ${t.trajet.take(8)})")
+                if (reglages.questionTrajet == t.trajet) reglages.questionTrajet = ""
+            }
+            VeilleService.ecouter(app)
+        }
+
         /** Commun à la dictée et à la saisie dans l'application. */
         fun envoyer(ctx: Context, texte: String, fin: PendingResult? = null) {
             val app = ctx.applicationContext
