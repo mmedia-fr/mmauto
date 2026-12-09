@@ -5,6 +5,7 @@ import org.json.JSONObject
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
+import java.net.URLEncoder
 
 /**
  * Message tel que le relais le rend. Rôles : moi, claude, carnet, etat, avis, note, erreur.
@@ -22,6 +23,12 @@ data class MessageRelais(
 )
 
 data class Lecture(val messages: List<MessageRelais>, val dernier: Long, val enCours: Boolean)
+
+/** Dictée transcrite par le relais. [voie] : « claude », « carnet », ou « aucune » (texte seul). */
+data class ResultatDictee(val texte: String, val voie: String)
+
+/** Le relais a répondu, par un refus : [code] HTTP (404 transcription désactivée, 422 rien entendu…). */
+class RefusRelais(val code: Int) : IOException("relais : HTTP $code")
 
 /** Client du relais. Appels bloquants : jamais sur le fil principal. */
 class Relais(private val reglages: Reglages) {
@@ -60,6 +67,31 @@ class Relais(private val reglages: Reglages) {
         val c = ouvrir("v1/messages", "POST", 20_000)
         poster(c, JSONObject().put("texte", texte))
         return lire(c).optLong("seq")
+    }
+
+    /**
+     * Son d'une dictée (0.5.0) : le relais le transcrit puis le traite comme une dictée — réponse
+     * au carnet pour [trajet] s'il est donné, sinon message à Claude ; [texteSeul] : texte rendu
+     * sans traitement. [connexion] reçoit la connexion, pour l'abandonner d'un autre fil.
+     */
+    fun dictee(son: ByteArray, type: String, trajet: String?, texteSeul: Boolean, delaiMs: Int, connexion: (HttpURLConnection) -> Unit = {}): ResultatDictee {
+        val q = buildList {
+            trajet?.let { add("trajet=" + URLEncoder.encode(it, "UTF-8")) }
+            if (texteSeul) add("traiter=non")
+            add("heure=" + URLEncoder.encode(Carnet.iso(System.currentTimeMillis()), "UTF-8"))
+        }
+        val c = ouvrir("v1/dictee?" + q.joinToString("&"), "POST", delaiMs)
+        connexion(c)
+        c.doOutput = true
+        c.setFixedLengthStreamingMode(son.size)
+        c.setRequestProperty("Content-Type", type)
+        c.outputStream.use { it.write(son) }
+        val code = c.responseCode
+        val corps = (if (code in 200..299) c.inputStream else c.errorStream)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() } ?: ""
+        c.disconnect()
+        if (code !in 200..299) throw RefusRelais(code)
+        val j = JSONObject(corps)
+        return ResultatDictee(j.optString("texte").trim(), j.optString("voie"))
     }
 
     fun nouveauFil(): Long = lire(ouvrir("v1/fil", "POST", 20_000).apply { doOutput = true; outputStream.close() }).optLong("seq")

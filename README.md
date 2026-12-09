@@ -36,7 +36,9 @@ fichier des empreintes `SHA256SUMS-X.Y.Z.txt` et sa signature.
 1. Télécharger l'APK depuis le téléphone et l'installer (autoriser l'installation depuis le
    navigateur si Android le demande).
 2. Ouvrir MMauto : autoriser les notifications et le micro (« Autoriser le micro ») ; saisir
-   l'adresse du relais et son jeton, puis « Enregistrer et tester ».
+   l'adresse du relais et son jeton, puis « Enregistrer et tester ». La case « Transcription par
+   le relais » (0.5.0, cochée d'office) suppose un relais qui transcrit la voix (section
+   `transcription` du profil, plus bas) ; sinon, la décocher.
 3. « Ne pas restreindre en arrière-plan » : sans cela, Android endort la veille.
 4. Carnet de route : « Autoriser la localisation », puis « Toujours autoriser » dans l'écran
    d'Android qui s'ouvre. Sans cette autorisation, le carnet reste inactif et MMauto accueille
@@ -98,6 +100,15 @@ location ^~ /voiture/ {
     proxy_read_timeout 70s;
     client_max_body_size 32k;
 }
+# Dictée transcrite par le relais (0.5.0) : le son dépasse 32k.
+location ^~ /voiture/v1/dictee {
+    proxy_pass http://127.0.0.1:7120;
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+    proxy_buffering off;
+    proxy_read_timeout 70s;
+    client_max_body_size 2m;
+}
 ```
 
 L'adresse à saisir dans l'application est alors `https://<votre domaine>/voiture/`.
@@ -106,7 +117,9 @@ L'adresse à saisir dans l'application est alors `https://<votre domaine>/voitur
 (`0.0.0.0`), `VOITURE_PROFIL` (`profil.json` à côté du relais), `VOITURE_ETAT`
 (`~/.local/state/claude-voiture`), `VOITURE_CARNET` (`carnet/` dans ce dossier),
 `VOITURE_EMPREINTE` (`~/.config/claude-voiture/jeton.sha256`), `VOITURE_CLAUDE`
-(`~/.local/bin/claude`), `VOITURE_NOTE_SECRET` (`~/.config/claude-voiture/note-imap.secret`).
+(`~/.local/bin/claude`), `VOITURE_NOTE_SECRET` (`~/.config/claude-voiture/note-imap.secret`),
+`VOITURE_TRANSCRIPTION_SECRET` (`~/.config/claude-voiture/transcription.secret`),
+`VOITURE_TRANSCRIPTION_VOCABULAIRE` (`~/.config/claude-voiture/vocabulaire.json`).
 
 ### Le profil (`profil.json`)
 
@@ -125,6 +138,7 @@ L'adresse à saisir dans l'application est alors `https://<votre domaine>/voitur
   distance minimale d'un trajet retenu, délai de reprise d'un trajet interrompu. Sa section
   `compteur` règle les relevés du compteur kilométrique (ci-dessous) ; à retirer pour s'en passer.
 - `note` : `null`, ou la note pour le bureau (ci-dessous), seule écriture permise en voiture.
+- `transcription` : `null`, ou le service qui transcrit la voix du bouton micro (ci-dessous).
 
 **Profil en lecture seule.** Claude Code est lancé avec `--permission-mode dontAsk` (tout ce qui
 n'est pas permis est refusé sans question), la liste d'outils du profil, les réglages de
@@ -180,6 +194,51 @@ read -rs MDP && printf '%s\n' "$MDP" > ~/.config/claude-voiture/note-imap.secret
 
 Essais, sans réseau : `node --test relais/note.test.mjs relais/carnet.test.mjs`.
 
+### La dictée transcrite par le relais (`transcription.mjs`, section `transcription` du profil)
+
+Depuis la 0.5.0, le bouton micro de l'écran dans Android Auto peut envoyer le son au relais au
+lieu de le confier à la reconnaissance vocale du téléphone. Le relais le fait transcrire, puis
+le traite exactement comme une dictée : réponse à la question du carnet s'il y en a une, sinon
+message à Claude. La voie « Répondre » de la notification n'est pas concernée : là, c'est
+Android Auto qui transcrit.
+
+Le service doit suivre le format de l'API de transcription d'OpenAI (`POST` multipart `model`,
+`file`, `language`, réponse `{"text"}`) : API de Mistral (Voxtral), `whisper-server` de
+whisper.cpp, speaches, vLLM… Exemple avec Voxtral :
+
+```json
+"transcription": {
+  "url": "https://api.mistral.ai/v1/audio/transcriptions",
+  "modele": "voxtral-mini-transcribe-3-0",
+  "langue": "fr",
+  "cle": true,
+  "vocabulaire": ["Villefranche-de-Rouergue", "Saint-Flour", "Durand Frères"],
+  "vocabulaireFichier": true,
+  "champVocabulaire": "context_bias",
+  "delaiSecondes": 20
+}
+```
+
+- `cle` : la clé du service est lue à chaque appel dans `~/.config/claude-voiture/transcription.secret`
+  (mode 600 exigé) ; ni dans le profil, ni en ligne de commande.
+- `vocabulaire` : noms propres à bien écrire (communes, clients, marques), envoyés un par un en
+  `context_bias` (Mistral) ou en amorce `prompt` (Whisper) selon `champVocabulaire` ;
+  `vocabulaireFichier` : y ajouter la liste JSON de `~/.config/claude-voiture/vocabulaire.json`,
+  relue à chaque dictée (une mise à jour sert sans redémarrer le relais ; illisible, la dictée
+  part sans elle). Sur nos essais, une liste de noms divise à peu près par deux les mots faux, et
+  sans elle les noms de communes peu connues sont presque toujours mal écrits.
+- `champs` : autres champs fixes du formulaire ; `delaiSecondes` : délai du service.
+- Sans section (`"transcription": null`), `POST /v1/dictee` répond 404 : l'application dit alors
+  de décocher « Transcription par le relais ».
+
+```sh
+install -m 600 /dev/null ~/.config/claude-voiture/transcription.secret
+read -rs CLE && printf '%s\n' "$CLE" > ~/.config/claude-voiture/transcription.secret; unset CLE
+```
+
+Le journal du relais note le service, la taille du son, la durée et le nombre de caractères,
+jamais le texte. Essais, sans réseau : `node --test relais/transcription.test.mjs` (faux service).
+
 ### API
 
 En-tête `X-Voiture-Jeton` ; le préfixe `/voiture` est accepté devant chaque chemin.
@@ -196,6 +255,7 @@ En-tête `X-Voiture-Jeton` ; le préfixe `/voiture` est accepté devant chaque c
 | GET | `/v1/compteurs` | relevés du compteur et contrôle de cohérence avec le GPS, par véhicule |
 | POST | `/v1/compteurs` `{"vehicule", "km", "heure"?, "note"?}` ou `{"annuler": id, "motif"?}` | saisit un relevé (heure ISO 8601, maintenant par défaut), ou en annule un |
 | POST | `/v1/diag` `{"lignes": [{"n", "heure", "texte"}]}` | relevé de diagnostic du téléphone, écrit au journal |
+| POST | `/v1/dictee?trajet=ID&traiter=non` (corps : le son) | dictée transcrite par le relais (`audio/ogg`, `audio/wav`, `audio/flac`, `audio/l16; rate=16000`), puis traitée ; `trajet` : réponse au carnet ; `traiter=non` : texte seul. Réponse `{"texte", "voie", "seq"?, "ms"}` ; 404 sans transcription, 413, 415, 422 rien entendu, 502, 503, 504 |
 
 Rôles des messages : `moi`, `claude`, `carnet`, `etat` (avis d'attente, effacé par la
 réponse), `avis` (lu comme une réponse, sans clore l'attente), `note` (réponse du relais sur une
@@ -242,10 +302,12 @@ note pour le bureau), `erreur`.
 - **Écran dans Android Auto** (0.4.0, Car App Library, catégorie messagerie) : la conversation
   en cours, les conversations précédentes, « Nouvelle conversation », et un bouton **micro**
   (« Parler » sur les voitures plus anciennes). Le son vient du micro de la voiture (depuis la
-  0.4.2 : celui des 0.4.0 et 0.4.1 ne captait rien, faute de l'artefact `app-projected`) et il est
-  reconnu par la reconnaissance vocale du téléphone (Android 13 et plus), sans l'assistant
-  d'Android Auto ; le texte part comme une réponse dictée (réponse à la question du carnet s'il
-  y en a une, sinon message à Claude). La messagerie par notifications reste en place : elle lit
+  0.4.2 : celui des 0.4.0 et 0.4.1 ne captait rien, faute de l'artefact `app-projected`), sans
+  l'assistant d'Android Auto. Depuis la 0.5.0, il est compressé (Ogg Opus) et transcrit par le
+  relais, sans repli : si le relais échoue, la dictée échoue et l'on appuie de nouveau ; case
+  décochée, il est reconnu par la reconnaissance vocale du téléphone (Android 13 et plus). La
+  dictée s'arrête au silence (2,5 s après la parole) ou au second appui ; le texte part comme une
+  réponse dictée (réponse à la question du carnet s'il y en a une, sinon message à Claude). La messagerie par notifications reste en place : elle lit
   les réponses à voix haute, et sert de repli si l'écran ne s'affiche pas. Cette catégorie est
   en bêta chez Google : hors du Play Store, l'écran demande « Sources inconnues » (ci-dessus).
 - **Hors réseau** : les événements du carnet attendent dans une file persistante et partent
@@ -253,8 +315,10 @@ note pour le bureau), `erreur`.
 
 **Ce qui sort du téléphone** : les dictées, les événements des trajets (heures, positions,
 distance, véhicule) et un relevé de diagnostic sans contenu ni position, vers le relais que
-vous hébergez ; la voix du bouton « Parler », au service de reconnaissance vocale du téléphone
-(celui que règle Android, qui peut travailler en ligne) ; une demande par jour à l'API de
+vous hébergez ; la voix du bouton micro, au relais, qui la transmet au service de transcription
+de son profil avec la liste de noms propres (case « Transcription par le relais » décochée : au
+service de reconnaissance vocale du téléphone, celui que règle Android, qui peut travailler en
+ligne) ; une demande par jour à l'API de
 GitHub pour les nouvelles versions. Le relais
 nomme les lieux par le géocodage inverse de la Géoplateforme de l'IGN (`data.geopf.fr`), qui
 reçoit donc les coordonnées de départ et d'arrivée. Avec la note pour le bureau, le relais dépose

@@ -12,13 +12,16 @@ import android.os.SystemClock
 /**
  * « Parler » : du micro de la voiture au relais, sans passer par l'assistant d'Android Auto.
  *
- * 1. micro autorisé à MMauto et Android 13 au moins (la reconnaissance lit le son par un tube) ;
+ * 1. micro autorisé à MMauto ; reconnaissance utilisable : par le relais (0.5.0, réglage
+ *    « dicteeRelais », sans repli), ou par le téléphone seul, qui demande Android 13 au moins
+ *    (il lit le son par un tube) ;
  * 2. parade au refus du micro en arrière-plan : la veille passe en service « micro » le temps
  *    de la dictée (Android peut le refuser ; le résultat va au relevé) ;
  * 3. focus audio, pour que la musique ne soit pas captée avec la voix ;
  * 4. source surveillée : octets comptés, fin de capture doublée par [FinDeCapture] ;
  * 5. texte reconnu envoyé comme une réponse dictée à la notification : réponse à la question
- *    du carnet s'il y en a une, sinon message au relais ([ReponseReceiver.envoyer]).
+ *    du carnet s'il y en a une, sinon message au relais ([ReponseReceiver.envoyer]) ; transcrit
+ *    par le relais, il y est déjà traité ([ReponseReceiver.transmise]).
  *
  * Le relevé (lignes `téléphone` du journal du relais) dit, sans aucun contenu, où la chaîne
  * s'est arrêtée. Tout se passe sur le fil principal, sauf la lecture du son.
@@ -30,7 +33,7 @@ class Parler(
     private val carApi: Int,
     private val fabriqueSource: () -> SourceAudio,
     private val rappel: (Etat) -> Unit,
-    private val reconnaissance: Reconnaissance = ReconnaissanceAndroid(ctx),
+    private val fabriqueReconnaissance: () -> Reconnaissance = { Reconnaissances.pour(ctx) },
     private val envoyer: Boolean = true,
 ) {
     sealed class Etat {
@@ -48,6 +51,7 @@ class Parler(
     private var bilan = BilanDictee(Build.VERSION.SDK_INT, carApi)
     private var focus: AudioFocusRequest? = null
     private var source: SourceSurveillee? = null
+    private var reconnaissance: Reconnaissance? = null
     private var debut = 0L
 
     fun demarrer() {
@@ -56,15 +60,19 @@ class Parler(
         bilan = b
         b.microAutorise = ctx.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
         b.reconnaissanceDispo = ReconnaissanceAndroid.disponible(ctx)
+        val rec = fabriqueReconnaissance()
+        reconnaissance = rec
+        b.parRelais = rec is ReconnaissanceRelais
         Diag.noter(ctx, b.appui())
+        val empechement = rec.empechement()
         when {
-            Build.VERSION.SDK_INT < 33 -> return refus(ReconnaissanceAndroid.ERREUR_ANDROID, "android")
+            empechement == ReconnaissanceAndroid.ERREUR_ANDROID -> return refus(empechement, "android")
             !b.microAutorise -> {
                 b.fin = "micro non autorisé"
                 Diag.noter(ctx, b.ligne())
                 return rappel(Etat.Echec("micro non autorisé à MMauto : autorisez-le sur le téléphone", repli = true))
             }
-            !b.reconnaissanceDispo -> return refus(ReconnaissanceAndroid.ERREUR_SERVICE, "service")
+            empechement != null -> return refus(empechement, "service")
         }
         actif = true
         debut = SystemClock.elapsedRealtime()
@@ -90,7 +98,7 @@ class Parler(
         try {
             lancerReconnaissance(s, b)
         } catch (e: Exception) {
-            reconnaissance.annuler()
+            reconnaissance?.annuler()
             b.code = ReconnaissanceAndroid.ERREUR_SERVICE
             b.fin = "reconnaissance impossible (${e.javaClass.simpleName})"
             finir()
@@ -100,7 +108,8 @@ class Parler(
     }
 
     private fun lancerReconnaissance(s: SourceSurveillee, b: BilanDictee) {
-        reconnaissance.demarrer(s, object : RappelsDictee {
+        val rec = reconnaissance ?: return
+        rec.demarrer(s, object : RappelsDictee {
             override fun debutParole() {
                 b.debutParole = true
                 s.fin.parole()
@@ -117,13 +126,20 @@ class Parler(
                 rappel(Etat.Traitement)
             }
 
-            override fun fini(texte: String, code: Int?) {
+            override fun relais(compteRendu: String) {
+                b.relais = compteRendu
+            }
+
+            override fun fini(texte: String, code: Int?, transmise: Transmise?) {
                 b.code = code
                 b.longueur = texte.length
                 b.fin = s.cause ?: "reconnaissance (résultat)"
                 finir()
-                val carnet = Carnet.questionEnCours(ctx) != null
-                if (envoyer) {
+                val carnet = transmise?.let { it.trajet != null } ?: (Carnet.questionEnCours(ctx) != null)
+                if (transmise != null) {
+                    b.envoi = if (carnet) "carnet, par le relais" else "Claude, par le relais"
+                    ReponseReceiver.transmise(ctx, texte, transmise)
+                } else if (envoyer) {
                     b.envoi = if (carnet) "réponse au carnet" else "relais"
                     ReponseReceiver.envoyer(ctx, texte)
                 }
@@ -150,7 +166,7 @@ class Parler(
     /** Écran fermé : abandon sans envoi. */
     fun annuler() {
         if (!actif) return
-        reconnaissance.annuler()
+        reconnaissance?.annuler()
         bilan.fin = "écran fermé"
         finir()
         Diag.noter(ctx, bilan.ligne())
@@ -255,6 +271,7 @@ class Parler(
             ReconnaissanceAndroid.ERREUR_SERVICE,
             ReconnaissanceAndroid.ERREUR_SOURCE,
             android.speech.SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED,
+            ReconnaissanceRelais.ERREUR_SANS_TRANSCRIPTION,
         )
     }
 }

@@ -37,6 +37,14 @@ class Reglages(ctx: Context) {
         get() = p.getString("historiqueRelais", "[]") ?: "[]"
         set(v) = p.edit().putString("historiqueRelais", v).apply()
 
+    /**
+     * « Parler » : son transcrit par le relais (0.5.0), sans repli ; faux, reconnaissance du
+     * téléphone seule (0.4.0).
+     */
+    var dicteeRelais: Boolean
+        get() = p.getBoolean("dicteeRelais", true)
+        set(v) = p.edit().putBoolean("dicteeRelais", v).apply()
+
     // --- Carnet de route ---
 
     /** Trajet en cours (JSON), vide hors trajet. */
